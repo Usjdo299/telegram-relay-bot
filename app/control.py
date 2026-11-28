@@ -1,7 +1,8 @@
-import asyncio, json, logging, re
+import asyncio, io, json, logging
+import qrcode
 from telethon import TelegramClient, events, Button
 from telethon.sessions import StringSession
-from telethon.errors import SessionPasswordNeededError, PhoneCodeInvalidError
+from telethon.errors import SessionPasswordNeededError
 from cryptography.fernet import Fernet
 from .config import API_ID, API_HASH, BOT_TOKEN, SECRET_KEY, STYLES, BACKUP_MARKER
 
@@ -28,6 +29,7 @@ class Control:
         self.bot = TelegramClient("control-bot-session", API_ID, API_HASH)
         self.pending = {}   # user_id -> {step, ...}
         self._login_client = None
+        self._login_task = None
         self.fernet = Fernet(SECRET_KEY.encode()) if SECRET_KEY else None
 
     # ---------- backup / restore ----------
@@ -244,54 +246,80 @@ class Control:
               for k, v in STYLES.items()]
         await event.reply("✍️ اختر نمط إعادة الصياغة:", buttons=kb)
 
-    # ---------- login flow ----------
+    # ---------- login flow (QR, no codes typed in chat) ----------
     async def _start_login(self, event):
         if self.relay.user:
             me = await self.relay.user.get_me()
             await event.reply(f"الحساب مضاف ✅ ({me.first_name}). إذا تريد تبدّله استخدم زر 🗑 حذف الحساب أولاً.")
             return
-        self.pending[event.sender_id] = {"step": "phone"}
-        await event.reply("📱 أرسل رقم هاتف حسابك بتيليجرام بالصيغة الدولية (مثال: +9647...)")
+        if self._login_task and not self._login_task.done():
+            await event.reply("الرمز الحالي شغال. امسحه أو انتظر انتهاءه.")
+            return
+        await self._send_qr(event.sender_id, fresh_client=True)
+
+    async def _send_qr(self, uid, fresh_client=False, attempt=1):
+        try:
+            if fresh_client or not self._login_client:
+                if self._login_client:
+                    try:
+                        await self._login_client.disconnect()
+                    except Exception:
+                        pass
+                self._login_client = TelegramClient(StringSession(), API_ID, API_HASH)
+                await self._login_client.connect()
+            qr = await self._login_client.qr_login()
+            img = qrcode.make(qr.url)
+            buf = io.BytesIO()
+            img.save(buf, format="PNG")
+            buf.seek(0)
+            buf.name = "qr.png"
+            await self.bot.send_file(
+                uid, buf,
+                caption="🔐 ربط الحساب\n\n"
+                        "1. افتح تيليجرام بجهازك\n"
+                        "2. الإعدادات ← الأجهزة (Devices) ← ربط جهاز جديد (Link Desktop Device)\n"
+                        "3. امسح هذا الرمز\n\n"
+                        "الرمز صالح لمدة قصيرة — إذا انتهى أرسل لك رمز جديد تلقائياً.")
+            self._login_task = asyncio.create_task(self._wait_qr(uid, qr, attempt))
+        except Exception as e:
+            log.exception("qr login failed")
+            await self.bot.send_message(uid, "❌ ما كدرت أسوّي رمز الربط: " + str(e)[:200])
+
+    async def _wait_qr(self, uid, qr, attempt):
+        try:
+            await qr.wait()
+        except SessionPasswordNeededError:
+            self.pending[uid] = {"step": "twofa"}
+            await self.bot.send_message(
+                uid, "🔐 حسابك عليه تحقق بخطوتين. أرسل كلمة المرور هنا "
+                     "(احذف الرسالة بعدها إذا تريد — هي داخل بوتك الخاص):")
+            return
+        except asyncio.TimeoutError:
+            if attempt < 3:
+                await self.bot.send_message(uid, "⏳ انتهت صلاحية الرمز، هذا رمز جديد 👇")
+                await self._send_qr(uid, attempt=attempt + 1)
+            else:
+                await self.bot.send_message(uid, "انتهت المحاولات. اضغط ➕ إضافة الحساب لتبدأ من جديد.")
+                try:
+                    await self._login_client.disconnect()
+                except Exception:
+                    pass
+                self._login_client = None
+            return
+        except Exception as e:
+            log.exception("qr wait failed")
+            await self.bot.send_message(uid, "❌ فشل ربط الحساب: " + str(e)[:200])
+            return
+        await self._finish_login_uid(uid)
 
     async def _handle_step(self, event, step):
         uid = event.sender_id
-        p = self.pending.get(uid, {})
         text = (event.message.message or "").strip()
 
-        if step == "phone":
-            if not re.match(r"^\+\d{8,15}$", text):
-                await event.reply("الرقم غير صحيح. أرسله بالصيغة الدولية مثل +9647...")
-                return
-            try:
-                self._login_client = TelegramClient(StringSession(), API_ID, API_HASH)
-                await self._login_client.connect()
-                sent = await self._login_client.send_code_request(text)
-                self.pending[uid] = {"step": "code", "phone": text,
-                                     "hash": sent.phone_code_hash}
-                await event.reply("📨 وصلك رمز من تيليجرام. أرسله هنا (مثال: 12345):")
-            except Exception as e:
-                await event.reply("❌ ما كدرت أرسل الرمز: " + str(e)[:200])
-                self.pending.pop(uid, None)
-
-        elif step == "code":
-            code = re.sub(r"\s", "", text)
-            try:
-                await self._login_client.sign_in(p["phone"], code,
-                                                 phone_code_hash=p["hash"])
-                await self._finish_login(event)
-            except SessionPasswordNeededError:
-                self.pending[uid]["step"] = "twofa"
-                await event.reply("🔐 حسابك عليه تحقق بخطوتين. أرسل كلمة المرور:")
-            except PhoneCodeInvalidError:
-                await event.reply("❌ الرمز غلط، جرّب مرة ثانية:")
-            except Exception as e:
-                await event.reply("❌ خطأ: " + str(e)[:200])
-                self.pending.pop(uid, None)
-
-        elif step == "twofa":
+        if step == "twofa":
             try:
                 await self._login_client.sign_in(password=text)
-                await self._finish_login(event)
+                await self._finish_login_uid(uid)
             except Exception as e:
                 await event.reply("❌ كلمة المرور غلط أو خطأ: " + str(e)[:150])
 
@@ -300,8 +328,7 @@ class Control:
         elif step == "set_target":
             await self._add_channel(event, text, kind="target")
 
-    async def _finish_login(self, event):
-        uid = event.sender_id
+    async def _finish_login_uid(self, uid):
         session = self._login_client.session.save()
         await self._login_client.disconnect()
         self._login_client = None
@@ -311,12 +338,13 @@ class Control:
         self.pending.pop(uid, None)
         if ok:
             me = await self.relay.user.get_me()
-            await event.reply(
+            await self.bot.send_message(
+                uid,
                 f"✅ تم ربط الحساب: {me.first_name}\n\n"
                 "الآن أضف قنوات المصدر وقناة النشر 👇",
                 buttons=home_kb(False))
         else:
-            await event.reply("❌ انحفظت الجلسة بس ما اشتغلت. جرّب إضافة الحساب من جديد.")
+            await self.bot.send_message(uid, "❌ انحفظت الجلسة بس ما اشتغلت. جرّب إضافة الحساب من جديد.")
 
     async def _add_channel(self, event, text, kind):
         uid = event.sender_id
