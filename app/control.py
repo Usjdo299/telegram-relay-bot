@@ -8,15 +8,16 @@ from .config import API_ID, API_HASH, BOT_TOKEN, SECRET_KEY, STYLES, BACKUP_MARK
 log = logging.getLogger("control")
 
 KB_HOME = [
-    [Button.inline("➕ إضافة الحساب", b"acct"), Button.inline("📡 قنوات المصدر", b"srcs")],
-    [Button.inline("🎯 قناة النشر", b"target"), Button.inline("✍️ نمط الصياغة", b"style")],
-    [Button.inline("⏸ إيقاف مؤقت", b"pause"), Button.inline("📊 الحالة", b"status")],
+    [Button.inline("➕ إضافة الحساب", b"acct"), Button.inline("🗑 حذف الحساب", b"delacct")],
+    [Button.inline("📡 قنوات المصدر", b"srcs"), Button.inline("🎯 قناة النشر", b"target")],
+    [Button.inline("✍️ نمط الصياغة", b"style"), Button.inline("📊 الحالة", b"status")],
+    [Button.inline("⏸ إيقاف مؤقت", b"pause")],
 ]
 
 
 def home_kb(paused):
     kb = [row[:] for row in KB_HOME]
-    kb[2][0] = Button.inline("▶️ تشغيل", b"pause") if paused else Button.inline("⏸ إيقاف مؤقت", b"pause")
+    kb[3][0] = Button.inline("▶️ تشغيل", b"pause") if paused else Button.inline("⏸ إيقاف مؤقت", b"pause")
     return kb
 
 
@@ -130,6 +131,27 @@ class Control:
             elif data == "acct":
                 await event.answer()
                 await self._start_login(event)
+            elif data == "delacct":
+                if not self.state.get("session"):
+                    await event.answer("ماكو حساب مضاف", alert=True)
+                    return
+                await event.answer()
+                await event.edit("⚠️ متأكد تريد تحذف الحساب؟ راح تُمسح الجلسة نهائياً ويُسجَّل خروجها من تيليجرام.",
+                                 buttons=[[Button.inline("✅ نعم، احذف", b"delacct_yes"),
+                                           Button.inline("إلغاء", b"back")]])
+            elif data == "delacct_yes":
+                await event.answer()
+                try:
+                    if self.relay.user:
+                        await self.relay.user.log_out()  # invalidate the session server-side too
+                except Exception:
+                    pass
+                await self.relay.stop()
+                self.state.set("session", None)
+                self.state.set("paused", False)
+                await self.backup()  # backup now carries no session
+                await event.edit("✅ تم حذف الحساب ومسح الجلسة. تكدر تضيف حساب من جديد أي وقت.",
+                                 buttons=home_kb(False))
             elif data == "srcs":
                 await event.answer()
                 await self._sources_menu(event)
@@ -226,7 +248,7 @@ class Control:
     async def _start_login(self, event):
         if self.relay.user:
             me = await self.relay.user.get_me()
-            await event.reply(f"الحساب مضاف ✅ ({me.first_name}). لإعادة الربط احذف الجلسة من إعدادات تيليجرام ثم أضف من جديد.")
+            await event.reply(f"الحساب مضاف ✅ ({me.first_name}). إذا تريد تبدّله استخدم زر 🗑 حذف الحساب أولاً.")
             return
         self.pending[event.sender_id] = {"step": "phone"}
         await event.reply("📱 أرسل رقم هاتف حسابك بتيليجرام بالصيغة الدولية (مثال: +9647...)")
