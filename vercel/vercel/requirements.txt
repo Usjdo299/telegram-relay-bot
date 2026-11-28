@@ -1,0 +1,4 @@
+telethon>=1.36
+cryptography>=42
+qrcode>=7.4
+pypng>=0.20220715.0
