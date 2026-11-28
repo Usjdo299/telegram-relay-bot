@@ -2,12 +2,13 @@ import asyncio, logging, time, datetime
 from telethon import TelegramClient, events, utils
 from telethon.sessions import StringSession
 from telethon.errors import FloodWaitError
-from telethon.tl.types import InputPeerChannel, Channel
+from telethon.tl.types import InputPeerChannel, Channel, MessageMediaPhoto, MessageMediaDocument
 from .config import API_ID, API_HASH, CATCHUP_INTERVAL
 from .rewriter import rewrite
 
 log = logging.getLogger("relay")
 CATCHUP_LIMIT = 200
+CAPTION_MAX = 1000
 ALBUM_SETTLE = 3  # seconds: album parts younger than this wait for the rest
 
 
@@ -132,10 +133,14 @@ class Relay:
                 sig = st.get("signature") or ""
                 if sig:
                     new_caption = (new_caption + "\n\n" + sig).strip()
-            media = [m.media for m in msgs if m.media]
+            # only real files go through send_file; link previews, polls etc. relay as plain text
+            media = [m.media for m in msgs if isinstance(m.media, (MessageMediaPhoto, MessageMediaDocument))]
             dest = peer_of(target)
             sent = True
-            if media:
+            if media and len(new_caption) > CAPTION_MAX:
+                await self.user.send_file(dest, media)  # caption too long for media: text follows separately
+                await self.user.send_message(dest, new_caption)
+            elif media:
                 await self.user.send_file(dest, media, caption=new_caption or None)
             elif new_caption:
                 await self.user.send_message(dest, new_caption)
