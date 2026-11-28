@@ -6,8 +6,8 @@ BOT_TOKEN = os.environ.get("CONTROL_BOT_TOKEN", "")
 OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "")
 SECRET_KEY = os.environ.get("SECRET_KEY", "")      # Fernet key, encrypts the stored sessions
 TRIGGER_KEY = os.environ.get("TRIGGER_KEY", "")    # shared secret for the keep-alive trigger
-REDIS_URL = (os.environ.get("KV_REST_API_URL") or os.environ.get("UPSTASH_REDIS_REST_URL") or "").rstrip("/")
-REDIS_TOKEN = os.environ.get("KV_REST_API_TOKEN") or os.environ.get("UPSTASH_REDIS_REST_TOKEN") or ""
+REDIS_URL = os.environ.get("DATABASE_URL") or ""   # Neon Postgres (name kept for the env check)
+REDIS_TOKEN = "pg"
 
 MODEL_CHAIN = [
     "nvidia/nemotron-3-ultra-550b-a55b:free",
