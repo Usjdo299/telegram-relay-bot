@@ -274,10 +274,17 @@ class Control:
         try:
             await qr.wait()
         except SessionPasswordNeededError:
-            self.pending[uid] = {"step": "twofa"}
+            self.pending.pop(uid, None)
+            try:
+                await self._login_client.disconnect()
+            except Exception:
+                pass
+            self._login_client = None
             await self.bot.send_message(
-                uid, "🔐 حسابك عليه تحقق بخطوتين. أرسل كلمة المرور هنا "
-                     "(احذف الرسالة بعدها إذا تريد — هي داخل بوتك الخاص):")
+                uid, "🔐 هذا الحساب عليه تحقق بخطوتين (كلمة مرور سحابية). "
+                     "الربط بهذا النوع من الحسابات غير مدعوم حالياً، ولن أطلب منك كتابة كلمة المرور هنا. "
+                     "لم يتم حفظ أي شيء. لا تغيّر إعدادات أمان حسابك، استخدم حساباً بدون هذه الخطوة أو انتظر "
+                     "حتى تتوفر طريقة آمنة.")
             return
         except asyncio.TimeoutError:
             if attempt < 3:
@@ -302,11 +309,10 @@ class Control:
         text = (event.message.message or "").strip()
 
         if step == "twofa":
-            try:
-                await self._login_client.sign_in(password=text)
-                await self._finish_login_uid(uid)
-            except Exception as e:
-                await event.reply("❌ كلمة المرور غلط أو خطأ: " + str(e)[:150])
+            # chat-password login is disabled for security: never accept a cloud password here
+            self.pending.pop(uid, None)
+            await event.reply("⚠️ لا أقبل كلمة مرور الحساب في الدردشة. هذه الخطوة معطلة. "
+                              "الأفضل تحذف رسالتك إن كنت كتبتها.")
 
         elif step == "add_source":
             await self._add_channel(event, text, kind="source")
