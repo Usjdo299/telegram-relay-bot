@@ -1,3 +1,0 @@
-{
-  "functions": { "api/run.py": { "maxDuration": 300 } }
-}
