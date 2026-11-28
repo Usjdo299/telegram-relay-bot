@@ -255,7 +255,7 @@ class Control:
             qr = await self._login_client.qr_login()
             img = qrcode.make(qr.url, image_factory=PyPNGImage, box_size=8, border=3)
             buf = io.BytesIO()
-            img.save(buf, format="PNG")
+            img.save(buf)
             buf.seek(0)
             buf.name = "qr.png"
             await self.bot.send_file(
