@@ -14,6 +14,7 @@ DEFAULTS = {
     "ai_used_today": 0,
     "ai_day": "",
     "relayed_count": 0,
+    "last_ids": {},          # source chat_id (str) -> last relayed message id, for catch-up
 }
 
 
